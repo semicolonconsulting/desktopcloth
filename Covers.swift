@@ -1,6 +1,8 @@
 // The cloth: one borderless window per display, just above the desktop icons and below every other window.
 // It draws the display's wallpaper, so the desktop looks empty, or a plain cloth when the wallpaper can't be read.
 // The windows stay drawn and up to date while hidden, so covering only has to fade them in.
+// That window is on every Space. While covered, each desktop Space also gets a copy of its own, which slides in and
+// out with the desktop the way the icons do (see pinToDesktop).
 import AppKit
 import os
 
@@ -12,7 +14,8 @@ enum CoverStyle: String {
 
 final class Covers {
     private(set) var isShown = false
-    private var windows: [NSWindow] = []
+    private var windows: [NSWindow] = []   // one per display, on every Space
+    private var pinned: [NSWindow] = []    // while covered: one per display on each desktop Space it has been to
     private var displays = "" // the screens the windows were made for
 
     var style: CoverStyle {
@@ -25,7 +28,8 @@ final class Covers {
         style == .wallpaper && views.contains { $0.wallpaperUnreadable }
     }
 
-    private var views: [CoverView] { windows.compactMap { $0.contentView as? CoverView } }
+    private var allWindows: [NSWindow] { windows + pinned }
+    private var views: [CoverView] { allWindows.compactMap { $0.contentView as? CoverView } }
 
     init() {
         let center = NotificationCenter.default, workspace = NSWorkspace.shared.notificationCenter
@@ -34,7 +38,9 @@ final class Covers {
         }
         // Each Space can have its own wallpaper.
         workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.redraw()
+            guard let self else { return }
+            redraw()
+            if isShown { pinToDesktop() }
         }
         workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.redraw()
@@ -52,15 +58,57 @@ final class Covers {
             window.alphaValue = 0
             window.orderFrontRegardless()
         }
-        fade(windows, to: 1)
+        pinToDesktop()
+        fade(allWindows, to: 1)
     }
 
     func hide() {
         isShown = false
-        fade(windows, to: 0) { [weak self] in
+        fade(allWindows, to: 0) { [weak self] in
             // Unless it was covered again during the fade-out.
             guard let self, !self.isShown else { return }
             self.windows.forEach { $0.orderOut(nil) }
+            self.unpin()
+        }
+    }
+
+    // The window on every Space doesn't always keep up with a swipe back to the desktop. Leaving some full-screen
+    // apps (Ctx Calendar, for one), macOS leaves it behind on the full-screen Space until the desktop has finished
+    // sliding in and only then moves it over, so the icons show for a moment. A window that belongs to the desktop
+    // Space itself is never moved: it slides in with the desktop, like the icons. So the first time the cloth is
+    // on a desktop Space, it gets a copy of its own there, which stays until the icons are uncovered.
+    private func pinToDesktop() {
+        let alpha = windows.first?.alphaValue ?? 1
+        for screen in NSScreen.screens where showsDesktopIcons(screen) {
+            guard !pinned.contains(where: { $0.isOnActiveSpace && $0.frame == screen.frame }) else { continue }
+            // Without canJoinAllSpaces the window joins the Space it's first shown on, and stays there.
+            let panel = makeWindow(for: screen, behavior: [.stationary, .ignoresCycle])
+            (panel.contentView as? CoverView)?.update(style: style)
+            panel.displayIfNeeded()
+            panel.alphaValue = alpha
+            panel.orderFrontRegardless()
+            pinned.append(panel)
+        }
+    }
+
+    private func unpin() {
+        pinned.forEach { $0.orderOut(nil) }
+        pinned = []
+    }
+
+    // Whether the screen shows a desktop with its icons now, not a full-screen app: Finder's icon window is on it.
+    private func showsDesktopIcons(_ screen: NSScreen) -> Bool {
+        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
+              let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        let bounds = CGDisplayBounds(number.uint32Value)
+        let level = Int(CGWindowLevelForKey(.desktopIconWindow))
+        return list.contains { window in
+            (window[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == finder.processIdentifier
+                && window[kCGWindowLayer as String] as? Int == level
+                && (window[kCGWindowBounds as String] as? NSDictionary)
+                    .flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } == bounds
         }
     }
 
@@ -86,31 +134,39 @@ final class Covers {
         }
         views.forEach { $0.update(style: style) }
         // Draw now, even while hidden, so the heavy work is done before any fade starts.
-        windows.forEach { $0.displayIfNeeded() }
+        allWindows.forEach { $0.displayIfNeeded() }
     }
 
     private func rebuild() {
         windows.forEach { $0.orderOut(nil) }
+        unpin()
         windows = NSScreen.screens.map { screen in
-            // A non-activating panel: clicking the cloth doesn't bring desktopcloth to the front.
-            let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                                backing: .buffered, defer: false)
-            panel.setFrame(screen.frame, display: false)
-            panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
             // On every Space, staying put while Spaces slide. Full-screen apps get Spaces of their own, which an
             // all-Spaces window normally skips; it then only comes back once the swipe out of the full-screen app has
             // ended, so the icons show while the desktop slides in. Joining those Spaces too keeps it there throughout,
             // out of sight behind the full-screen app.
-            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-            panel.isOpaque = true
-            panel.hasShadow = false
-            panel.hidesOnDeactivate = false
-            panel.isReleasedWhenClosed = false
-            panel.contentView = CoverView(screen: screen)
-            return panel
+            makeWindow(for: screen, behavior: [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle])
         }
-        if isShown { windows.forEach { $0.orderFrontRegardless() } }
+        if isShown {
+            windows.forEach { $0.orderFrontRegardless() }
+            pinToDesktop()
+        }
         log.info("cloth ready for \(self.windows.count, privacy: .public) display(s)")
+    }
+
+    private func makeWindow(for screen: NSScreen, behavior: NSWindow.CollectionBehavior) -> NSWindow {
+        // A non-activating panel: clicking the cloth doesn't bring desktopcloth to the front.
+        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.setFrame(screen.frame, display: false)
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        panel.collectionBehavior = behavior
+        panel.isOpaque = true
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.contentView = CoverView(screen: screen)
+        return panel
     }
 }
 
