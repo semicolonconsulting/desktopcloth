@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleOpenAtLogin() { LoginItem.set(!LoginItem.isEnabled) }
     @objc private func openPrivacyPolicy() { NSWorkspace.shared.open(privacyPolicyURL) }
     #if !APPSTORE
-    @objc private func checkForUpdates() { Updates.check(userInitiated: true) }
+    @objc private func checkForUpdates() { Updates.check() }
     @objc private func toggleAutomaticUpdates() { Updates.checksAutomatically.toggle() }
     #endif
 

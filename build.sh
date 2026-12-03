@@ -14,6 +14,11 @@
 # Xcode, the certificate in your keychain, and a notarytool login saved once with
 #   xcrun notarytool store-credentials notary --apple-id <Apple ID> --team-id C6ZRF9KM22
 # (set NOTARY_PROFILE to use a profile with another name).
+# The GitHub copy updates itself with Sparkle (Updates.swift). The first build downloads the Sparkle release named
+# below into vendor/. ./build.sh --notarize also writes build/appcast.xml, which goes on the GitHub release next to
+# the DMG: that needs the update signing key in your keychain, made once with vendor/Sparkle-<version>/bin/generate_keys
+# (keep a backup: vendor/Sparkle-<version>/bin/generate_keys -x <file>). Release notes for Sparkle's update window are
+# read from RELEASE_NOTES=<file.md> if set, up to its "## Install" heading.
 set -e
 cd "${0:A:h}"
 
@@ -61,8 +66,22 @@ if [[ $1 == --appstore ]]; then
     exit 1
   }
 else
-  FLAGS=()
   ENTITLEMENTS=desktopcloth-github.entitlements
+  SPARKLE_VERSION=__SPARKLE_VERSION__
+  SPARKLE_SHA256=__SPARKLE_SHA256__
+  # The public half of the update signing key. Sparkle installs only updates signed with the private half.
+  SPARKLE_PUBLIC_KEY=__SPARKLE_PUBLIC_KEY__
+  SPARKLE="vendor/Sparkle-$SPARKLE_VERSION"
+  if [[ ! -d $SPARKLE/Sparkle.framework ]]; then
+    mkdir -p vendor
+    curl -fsSL -o "$SPARKLE.tar.xz" \
+      "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+    echo "$SPARKLE_SHA256  $SPARKLE.tar.xz" | shasum -a 256 -c --quiet || { rm "$SPARKLE.tar.xz"; exit 1; }
+    mkdir -p "$SPARKLE"
+    tar -xJf "$SPARKLE.tar.xz" -C "$SPARKLE"
+    rm "$SPARKLE.tar.xz"
+  fi
+  FLAGS=(-F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
 fi
 
 if [[ $1 == --notarize ]]; then
@@ -93,6 +112,8 @@ build/AppIcon "$APP/Contents/Resources/AppIcon.icns"
 rm build/AppIcon
 
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
+BUILD=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" Info.plist)
+REPO=https://github.com/semicolonconsulting/desktopcloth
 
 if [[ $1 == --appstore ]]; then
   # The SDK and Xcode keys Xcode would add; App Store Connect checks them.
@@ -125,10 +146,31 @@ if [[ $1 == --appstore ]]; then
   exit 0
 fi
 
+# Sparkle for the GitHub copy: its settings in Info.plist, and the framework with its Installer XPC service.
+# The Downloader service is only for apps without network access, so it's left out. Each part is signed on its own,
+# innermost first; Sparkle's guide warns against --deep.
+/usr/libexec/PlistBuddy -c "Add SUFeedURL string $REPO/releases/latest/download/appcast.xml" \
+  -c "Add SUPublicEDKey string $SPARKLE_PUBLIC_KEY" \
+  -c "Add SUEnableInstallerLauncherService bool true" \
+  -c "Add SUEnableAutomaticChecks bool true" \
+  -c "Add SUScheduledCheckInterval integer 604800" "$APP/Contents/Info.plist"
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$SPARKLE/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+rm -rf "$FRAMEWORK/Versions/B/XPCServices/Downloader.xpc"
+if [[ $1 == --notarize ]]; then
+  SIGN=(--sign "$DEV_IDENTITY" --options runtime --timestamp)
+else
+  SIGN=(--sign - --options runtime)
+fi
+xattr -cr "$APP"
+for part in Versions/B/XPCServices/Installer.xpc Versions/B/Autoupdate Versions/B/Updater.app .; do
+  codesign --force $SIGN "$FRAMEWORK/$part"
+done
+
 # The entitlements turn on the App Sandbox.
 if [[ $1 == --notarize ]]; then
   # Notarization needs the hardened runtime and a secure timestamp.
-  xattr -cr "$APP"
   codesign --force --sign "$DEV_IDENTITY" --options runtime --timestamp --entitlements $ENTITLEMENTS "$APP"
   codesign --verify --strict --verbose=2 "$APP"
 else
@@ -229,11 +271,53 @@ if [[ $1 == --notarize ]]; then
   xcrun stapler staple "$APP"
   spctl --assess --type open --context context:primary-signature --verbose "$DMG"
   spctl --assess --type execute --verbose "$APP"
+
+  # The appcast Sparkle reads, published on the release as appcast.xml: this version, the DMG's address on the
+  # release and its signature, made with the update signing key in your keychain.
+  SIGNATURE=$("$SPARKLE/bin/sign_update" "$DMG") || {
+    echo "Couldn't sign the update. Make the key once with $SPARKLE/bin/generate_keys, then run this again." >&2; exit 1
+  }
+  NOTES="<p><a href=\"$REPO/releases/tag/v$VERSION\">desktopcloth $VERSION on GitHub</a></p>"
+  if [[ -n $RELEASE_NOTES ]]; then
+    # A little Markdown to HTML: headings, list items, paragraphs, **bold** and `code`, up to "## Install".
+    NOTES=$(awk '
+      /^## Install/ { exit }
+      function inline(t) { gsub(/&/, "\\&amp;", t); gsub(/</, "\\&lt;", t)
+        while (match(t, /\*\*[^*]+\*\*/)) t = substr(t, 1, RSTART - 1) "<b>" substr(t, RSTART + 2, RLENGTH - 4) "</b>" substr(t, RSTART + RLENGTH)
+        while (match(t, /`[^`]+`/)) t = substr(t, 1, RSTART - 1) "<code>" substr(t, RSTART + 1, RLENGTH - 2) "</code>" substr(t, RSTART + RLENGTH)
+        return t }
+      /^- / { if (!list) print "<ul>"; list = 1; print "<li>" inline(substr($0, 3)) "</li>"; next }
+      list { print "</ul>"; list = 0 }
+      /^#+ / { sub(/^#+ /, ""); print "<h3>" inline($0) "</h3>"; next }
+      NF { print "<p>" inline($0) "</p>" }
+      END { if (list) print "</ul>" }' "$RELEASE_NOTES")
+  fi
+  cat > build/appcast.xml <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>desktopcloth</title>
+    <item>
+      <title>desktopcloth $VERSION</title>
+      <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
+      <sparkle:version>$BUILD</sparkle:version>
+      <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>$REPO/releases/tag/v$VERSION</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[
+$NOTES
+      ]]></description>
+      <enclosure url="$REPO/releases/download/v$VERSION/desktopcloth-$VERSION.dmg" type="application/octet-stream" $SIGNATURE />
+    </item>
+  </channel>
+</rss>
+EOF
 fi
 
 ditto -c -k --keepParent "$APP" "build/desktopcloth.zip"
 if [[ $1 == --notarize ]]; then
-  echo "Built $APP, build/desktopcloth.zip and $DMG, signed with Developer ID and notarized"
+  echo "Built $APP, build/desktopcloth.zip and $DMG, signed with Developer ID and notarized, and build/appcast.xml."
+  echo "Publish with: gh release create v$VERSION $DMG build/appcast.xml --notes-file <notes>"
 else
   echo "Built $APP, build/desktopcloth.zip and $DMG"
 fi
