@@ -42,7 +42,7 @@ The first time Desktopcloth opens, a welcome window shows where its button is. Y
 - The right-click menu also has:
   - **Settings…**, which opens the welcome window again, with Open at Login and Check for Updates Automatically;
   - **Open at Login**, to start Desktopcloth when you log in;
-  - **Check for Updates…**, which asks GitHub whether there's a newer version and offers to download it; unless you turn off **Check for Updates Automatically**, here or in Settings, it also checks about once a week (only in the copy from GitHub: the App Store updates its copy itself);
+  - **Check for Updates…**, which asks GitHub whether there's a newer version and, if you click **Install Update**, downloads it, replaces the app and reopens it; unless you turn off **Check for Updates Automatically**, here or in Settings, it also checks about once a week (only in the copy from GitHub: the App Store updates its copy itself);
   - **Privacy Policy** and **Quit Desktopcloth**.
 - Quitting takes the cloth away. If you quit while the desktop is covered, it's covered again the next time Desktopcloth opens.
 

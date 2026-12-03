@@ -18,6 +18,13 @@ xcrun notarytool store-credentials notary --apple-id <your Apple ID> --team-id C
 
 Apple usually answers within minutes, but the first submission from a new certificate can take hours.
 
+The copy from GitHub updates itself with [Sparkle](https://sparkle-project.org). The first build downloads the Sparkle release pinned in `build.sh` into `vendor/` and checks its SHA-256. `--notarize` also writes `build/appcast.xml`, the feed Sparkle reads: attach it to the GitHub release next to the DMG, since the app looks for it at `releases/latest/download/appcast.xml`. Writing it signs the DMG with the update signing key in your login keychain, so on a new Mac import the key once (`vendor/Sparkle-<version>/bin/generate_keys -f <backup file>`). Losing the key means installed copies can't update themselves any more. Set `RELEASE_NOTES=<notes.md>` to show the release notes in Sparkle's update window.
+
+```bash
+RELEASE_NOTES=notes.md ./build.sh --notarize
+gh release create v<version> build/desktopcloth-<version>.dmg build/appcast.xml --notes-file notes.md
+```
+
 `./build.sh --appstore` builds the app for the Mac App Store: it leaves out Check for Updates, since the App Store updates the app, and has no network access. It signs the app with your Apple Distribution certificate and makes `build/desktopcloth-<version>.pkg` for upload; [appstore/listing.md](../appstore/listing.md) lists what that needs.
 
 ## Source files
@@ -28,12 +35,12 @@ Apple usually answers within minutes, but the first submission from a new certif
 | `Covers.swift` | The cloth windows, and access to the wallpaper folder |
 | `DynamicWallpaper.swift` | Picks the picture a dynamic wallpaper is showing right now |
 | `Welcome.swift` | The welcome window, and Open at Login |
-| `Updates.swift` | Check for Updates, against GitHub Releases (not in the App Store build) |
+| `Updates.swift` | Check for Updates, with Sparkle and the appcast on GitHub Releases (not in the App Store build) |
 | `StatusImage.swift` | The menu bar images, drawn in code |
 | `art/AppIcon.swift` | The app icon, drawn when you build |
 | `art/readme-icon.py` | A Pillow redraw of the app icon for `docs/assets/app-icon.png`, so it can be updated without a Mac |
 | `desktopcloth.entitlements` | The App Sandbox and the file access it allows (Mac App Store build) |
-| `desktopcloth-github.entitlements` | The same, plus network access for Check for Updates (GitHub build) |
+| `desktopcloth-github.entitlements` | The same, plus network access and Sparkle's installer connection for updates (GitHub build) |
 | `dmg/` | The DMG window background and the read-me inside the DMG |
 | `appstore/` | The Mac App Store listing text, the script that draws its screenshots, and the upload script |
 | `docs/` | This guide, and the pictures in the README |
