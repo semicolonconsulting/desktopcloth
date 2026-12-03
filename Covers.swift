@@ -97,7 +97,11 @@ final class Covers {
                                 backing: .buffered, defer: false)
             panel.setFrame(screen.frame, display: false)
             panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            // On every Space, staying put while Spaces slide. Full-screen apps get Spaces of their own, which an
+            // all-Spaces window normally skips; it then only comes back once the swipe out of the full-screen app has
+            // ended, so the icons show while the desktop slides in. Joining those Spaces too keeps it there throughout,
+            // out of sight behind the full-screen app.
+            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             panel.isOpaque = true
             panel.hasShadow = false
             panel.hidesOnDeactivate = false
