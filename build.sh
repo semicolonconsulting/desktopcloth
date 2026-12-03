@@ -67,10 +67,10 @@ if [[ $1 == --appstore ]]; then
   }
 else
   ENTITLEMENTS=desktopcloth-github.entitlements
-  SPARKLE_VERSION=__SPARKLE_VERSION__
-  SPARKLE_SHA256=__SPARKLE_SHA256__
+  SPARKLE_VERSION=2.10.1
+  SPARKLE_SHA256=1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
   # The public half of the update signing key. Sparkle installs only updates signed with the private half.
-  SPARKLE_PUBLIC_KEY=__SPARKLE_PUBLIC_KEY__
+  SPARKLE_PUBLIC_KEY=BgMJzwbzBorg/DSKbAFebRpa7Ud94HayM0nuYfkrqk4=
   SPARKLE="vendor/Sparkle-$SPARKLE_VERSION"
   if [[ ! -d $SPARKLE/Sparkle.framework ]]; then
     mkdir -p vendor
